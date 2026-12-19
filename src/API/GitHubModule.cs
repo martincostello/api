@@ -92,9 +92,7 @@ public static class GitHubModule
 
     private static async Task<HttpResponseMessage> PostAsync(HttpClient client, string requestUri, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, requestUri);
-
-        var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var response = await client.PostAsync(requestUri, null, cancellationToken);
 
         try
         {
