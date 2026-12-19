@@ -7,7 +7,7 @@
         &copy; @(options.Metadata?.Author?.Name) @(DateTimeOffset.UtcNow.Year) |
         Built from
         <a href="@(options.Metadata?.Repository)/commit/@(GitMetadata.Commit)" title="View commit @(GitMetadata.Commit) on GitHub">
-            @(string.Join(string.Empty, GitMetadata.Commit.Take(7)))
+            @(GitMetadata.Commit.Length > 7 ? GitMetadata.Commit[..7] : GitMetadata.Commit)
         </a>
         on
         <a href="@(options.Metadata?.Repository)/tree/@(GitMetadata.Branch)" title="View branch @(GitMetadata.Branch) on GitHub">

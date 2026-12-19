@@ -14,6 +14,11 @@ namespace MartinCostello.Api;
 public static class GitHubModule
 {
     /// <summary>
+    /// The name of the <see cref="HttpClient"/> to use for the GitHub endpoints.
+    /// </summary>
+    internal const string HttpClientName = "GitHub";
+
+    /// <summary>
     /// Maps the GitHub endpoints.
     /// </summary>
     /// <param name="builder">The <see cref="IEndpointRouteBuilder"/> to use.</param>
@@ -27,8 +32,8 @@ public static class GitHubModule
                            .ExcludeFromDescription();
 
         // See https://docs.github.com/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#step-1-app-requests-the-device-and-user-verification-codes-from-github
-        group.MapPost("login/device/code", async (
-            [FromServices] HttpClient client,
+        group.MapPost("login/device/code", static async (
+            [FromServices] IHttpClientFactory httpClientFactory,
             [FromQuery(Name = "client_id")] string clientId,
             [FromQuery] string scope,
             CancellationToken cancellationToken) =>
@@ -39,12 +44,10 @@ public static class GitHubModule
                 ["scope"] = scope,
             };
 
-            string requestUri = QueryHelpers.AddQueryString("https://github.com/login/device/code", parameters);
+            string requestUri = QueryHelpers.AddQueryString("/login/device/code", parameters);
 
-            client.DefaultRequestHeaders.Add("Accept", "application/json");
-
-            var response = await client.PostAsync(requestUri, null, cancellationToken);
-            response.EnsureSuccessStatusCode();
+            using var client = httpClientFactory.CreateClient(HttpClientName);
+            using var response = await PostAsync(client, requestUri, cancellationToken);
 
             var jsonTypeInfo = ApplicationJsonSerializerContext.Default.GitHubDeviceCode;
 
@@ -57,7 +60,7 @@ public static class GitHubModule
 
         // See https://docs.github.com/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#step-3-app-polls-github-to-check-if-the-user-authorized-the-device
         group.MapPost("login/oauth/access_token", static async (
-            [FromServices] HttpClient client,
+            [FromServices] IHttpClientFactory httpClientFactory,
             [FromQuery(Name = "client_id")] string clientId,
             [FromQuery(Name = "device_code")] string deviceCode,
             [FromQuery(Name = "grant_type")] string grantType,
@@ -70,12 +73,10 @@ public static class GitHubModule
                 ["grant_type"] = grantType,
             };
 
-            string requestUri = QueryHelpers.AddQueryString("https://github.com/login/oauth/access_token", parameters);
+            string requestUri = QueryHelpers.AddQueryString("/login/oauth/access_token", parameters);
 
-            client.DefaultRequestHeaders.Add("Accept", "application/json");
-
-            var response = await client.PostAsync(requestUri, null, cancellationToken);
-            response.EnsureSuccessStatusCode();
+            using var client = httpClientFactory.CreateClient(HttpClientName);
+            using var response = await PostAsync(client, requestUri, cancellationToken);
 
             var jsonTypeInfo = ApplicationJsonSerializerContext.Default.GitHubAccessToken;
 
@@ -87,5 +88,21 @@ public static class GitHubModule
         });
 
         return builder;
+    }
+
+    private static async Task<HttpResponseMessage> PostAsync(HttpClient client, string requestUri, CancellationToken cancellationToken)
+    {
+        var response = await client.PostAsync(requestUri, null, cancellationToken);
+
+        try
+        {
+            response.EnsureSuccessStatusCode();
+            return response;
+        }
+        catch (Exception)
+        {
+            response.Dispose();
+            throw;
+        }
     }
 }
