@@ -2,6 +2,7 @@
 // Licensed under the MIT license. See the LICENSE file in the project root for full license information.
 
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Xml.Linq;
 using MartinCostello.Api.Models;
@@ -152,5 +153,108 @@ public class ToolsTests(TestServerFixture fixture, ITestOutputHelper outputHelpe
 
         // Assert
         actual.StatusCode.ShouldBe(HttpStatusCode.BadRequest, await actual.Content.ReadAsStringAsync(CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("3DES", "3DES", "3DES", 24, "3DES", 24)]
+    [InlineData("AES-128", "AES", "AES", 16, "AES", 32)]
+    [InlineData("AES-192", "MD5", "AES", 24, "MD5", 16)]
+    [InlineData("AES-256", "HMACSHA256", "AES", 32, "HMACSHA256", 32)]
+    [InlineData("DES", "HMACSHA384", "DES", 32, "HMACSHA384", 48)]
+    [InlineData("aes-256", "hmacsha512", "AES", 32, "HMACSHA512", 64)]
+    [InlineData("des", "sha1", "DES", 32, "SHA1", 64)]
+    public async Task Tools_Get_Machine_Key_Returns_Correct_Keys_For_Algorithms(
+        string decryptionAlgorithm,
+        string validationAlgorithm,
+        string expectedDecryption,
+        int expectedDecryptionKeyLength,
+        string expectedValidation,
+        int expectedValidationKeyLength)
+    {
+        // Arrange
+        using var client = Fixture.CreateClient();
+
+        // Act
+        var actual = await client.GetFromJsonAsync(
+            $"/tools/machinekey?decryptionAlgorithm={decryptionAlgorithm}&validationAlgorithm={validationAlgorithm}",
+            SerializerContext.MachineKeyResponse,
+            CancellationToken);
+
+        // Assert
+        actual.ShouldNotBeNull();
+
+        byte[] decryptionKey = Convert.FromHexString(actual.DecryptionKey);
+        byte[] validationKey = Convert.FromHexString(actual.ValidationKey);
+
+        decryptionKey.Length.ShouldBe(expectedDecryptionKeyLength);
+        validationKey.Length.ShouldBe(expectedValidationKeyLength);
+
+        decryptionKey.ShouldNotBe(new byte[expectedDecryptionKeyLength]);
+        validationKey.ShouldNotBe(new byte[expectedValidationKeyLength]);
+
+        actual.DecryptionKey.ShouldBe(actual.DecryptionKey.ToUpperInvariant());
+        actual.ValidationKey.ShouldBe(actual.ValidationKey.ToUpperInvariant());
+
+        var element = XElement.Parse(actual.MachineKeyXml);
+
+        element.Name.ShouldBe("machineKey");
+        element.Attribute("decryption")!.Value.ShouldBe(expectedDecryption);
+        element.Attribute("decryptionKey")!.Value.ShouldBe(actual.DecryptionKey);
+        element.Attribute("validation")!.Value.ShouldBe(expectedValidation);
+        element.Attribute("validationKey")!.Value.ShouldBe(actual.ValidationKey);
+    }
+
+    [Theory]
+    [InlineData("a", 170)]
+    [InlineData("a", 171)]
+    [InlineData("a", 4096)]
+    [InlineData("\u00e9", 4096)]
+    [InlineData("\u20ac", 4096)]
+    public async Task Tools_Post_Hash_Returns_Correct_Response_For_Long_Plaintext(string value, int count)
+    {
+        // Arrange
+        string plaintext = string.Concat(Enumerable.Repeat(value, count));
+        string expected = Convert.ToBase64String(SHA512.HashData(Encoding.UTF8.GetBytes(plaintext)));
+
+        var request = new HashRequest()
+        {
+            Algorithm = "SHA512",
+            Format = "base64",
+            Plaintext = plaintext,
+        };
+
+        using var client = Fixture.CreateClient();
+
+        // Act
+        using var response = await client.PostAsJsonAsync("/tools/hash", request, SerializerContext.HashRequest, CancellationToken);
+
+        // Assert
+        string content = await response.Content.ReadAsStringAsync(CancellationToken);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, content);
+
+        var actual = JsonSerializer.Deserialize(content, SerializerContext.HashResponse);
+
+        actual.ShouldNotBeNull();
+        actual.Hash.ShouldBe(expected);
+    }
+
+    [Fact]
+    public async Task Tools_Post_Hash_Returns_Correct_Response_If_Plaintext_Too_Long()
+    {
+        // Arrange
+        var request = new HashRequest()
+        {
+            Algorithm = "SHA256",
+            Format = "base64",
+            Plaintext = new string('a', 4097),
+        };
+
+        using var client = Fixture.CreateClient();
+
+        // Act
+        using var response = await client.PostAsJsonAsync("/tools/hash", request, SerializerContext.HashRequest, CancellationToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest, await response.Content.ReadAsStringAsync(CancellationToken));
     }
 }

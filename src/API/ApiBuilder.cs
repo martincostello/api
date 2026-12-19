@@ -21,6 +21,11 @@ namespace MartinCostello.Api;
 public static class ApiBuilder
 {
     /// <summary>
+    /// The name of the output cache policy to use for HTML pages.
+    /// </summary>
+    private const string PagesCachePolicy = "Pages";
+
+    /// <summary>
     /// Configures the specified <see cref="WebApplicationBuilder"/> and returns the created <see cref="WebApplication"/>.
     /// </summary>
     /// <param name="builder">The <see cref="WebApplicationBuilder"/> to use.</param>
@@ -103,27 +108,31 @@ public static class ApiBuilder
             options.ContentTypeProvider = provider;
             options.DefaultContentType = MediaTypeNames.Application.Json;
 
+            const string DefaultCacheControl = "max-age=604800";
+            const string LongCacheControl = "max-age=31536000";
+
+            bool isProduction = builder.Environment.IsProduction();
+
             options.OnPrepareResponse = (context) =>
             {
-                var maxAge = TimeSpan.FromDays(7);
+                string cacheControl = DefaultCacheControl;
 
-                if (context.File.Exists && builder.Environment.IsProduction())
+                if (isProduction && context.File.Exists)
                 {
-                    string? extension = Path.GetExtension(context.File.PhysicalPath);
+                    var extension = Path.GetExtension(context.File.Name.AsSpan());
 
                     // These files are served with a content hash in the URL so can be cached for longer
                     bool isScriptOrStyle =
-                        string.Equals(extension, ".css", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(extension, ".js", StringComparison.OrdinalIgnoreCase);
+                        extension.Equals(".css", StringComparison.OrdinalIgnoreCase) ||
+                        extension.Equals(".js", StringComparison.OrdinalIgnoreCase);
 
                     if (isScriptOrStyle)
                     {
-                        maxAge = TimeSpan.FromDays(365);
+                        cacheControl = LongCacheControl;
                     }
                 }
 
-                var headers = context.Context.Response.GetTypedHeaders();
-                headers.CacheControl = new() { MaxAge = maxAge };
+                context.Context.Response.Headers.CacheControl = cacheControl;
             };
         });
 
@@ -138,8 +147,17 @@ public static class ApiBuilder
         }
 
         builder.Services.AddHttpClient();
+        builder.Services.AddHttpClient(GitHubModule.HttpClientName, (client) =>
+        {
+            client.BaseAddress = new("https://github.com");
+            client.DefaultRequestHeaders.Accept.Add(new("application/json"));
+        });
+
         builder.Services.AddOpenApiDocumentation();
-        builder.Services.AddOutputCache();
+        builder.Services.AddOutputCache((options) =>
+        {
+            options.AddPolicy(PagesCachePolicy, (policy) => policy.SetVaryByQuery([]));
+        });
 
         builder.Services.TryAddSingleton(TimeProvider.System);
 
@@ -225,9 +243,11 @@ public static class ApiBuilder
         string[] methods = [HttpMethod.Get.Method, HttpMethod.Head.Method];
 
         app.MapMethods("/", methods, () => Results.RazorSlice<Home>())
+           .CacheOutput(PagesCachePolicy)
            .ExcludeFromDescription();
 
         app.MapMethods("/docs", methods, () => Results.RazorSlice<Docs>())
+           .CacheOutput(PagesCachePolicy)
            .ExcludeFromDescription();
 
         app.MapMethods("/error", methods, (int? id) =>

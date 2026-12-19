@@ -1,6 +1,7 @@
 ﻿// Copyright (c) Martin Costello, 2016. All rights reserved.
 // Licensed under the MIT license. See the LICENSE file in the project root for full license information.
 
+using System.Buffers;
 using System.ComponentModel;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -10,6 +11,7 @@ using System.Text.Json.Nodes;
 using MartinCostello.Api.Models;
 using MartinCostello.OpenApi;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Http.Metadata;
 
 namespace MartinCostello.Api;
 
@@ -19,22 +21,48 @@ namespace MartinCostello.Api;
 public static class ApiModule
 {
     /// <summary>
-    /// An dictionary containing the sizes of the decryption and validation hashes for machine keys.
+    /// The maximum length of the plaintext that can be hashed, in characters.
     /// </summary>
-    private static readonly Dictionary<string, int> HashSizes = new(StringComparer.OrdinalIgnoreCase)
+    private const int MaxPlaintextLength = 4096;
+
+    /// <summary>
+    /// The maximum size of the request body for a hash request, in bytes.
+    /// </summary>
+    /// <remarks>
+    /// Each character of the plaintext could be JSON-escaped as six bytes
+    /// (<c>\uXXXX</c>), plus an allowance for the rest of the JSON document.
+    /// </remarks>
+    private const int MaxHashRequestLength = (MaxPlaintextLength * 6) + 1024;
+
+    /// <summary>
+    /// The maximum length of a machine key, in bytes.
+    /// </summary>
+    private const int MaxMachineKeyLength = 64;
+
+    /// <summary>
+    /// A dictionary containing the key sizes and names of the decryption algorithms for machine keys.
+    /// </summary>
+    private static readonly Dictionary<string, (int KeyLength, string Name)> DecryptionAlgorithms = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["3DES-D"] = 24,
-        ["3DES-V"] = 24,
-        ["AES-128-D"] = 16,
-        ["AES-192-D"] = 24,
-        ["AES-256-D"] = SHA256.HashSizeInBytes,
-        ["AES-V"] = 32,
-        ["DES-D"] = 32,
-        ["MD5-V"] = MD5.HashSizeInBytes,
-        ["HMACSHA256-V"] = SHA256.HashSizeInBytes,
-        ["HMACSHA384-V"] = SHA384.HashSizeInBytes,
-        ["HMACSHA512-V"] = SHA512.HashSizeInBytes,
-        ["SHA1-V"] = 64,
+        ["3DES"] = (24, "3DES"),
+        ["AES-128"] = (16, "AES"),
+        ["AES-192"] = (24, "AES"),
+        ["AES-256"] = (SHA256.HashSizeInBytes, "AES"),
+        ["DES"] = (32, "DES"),
+    };
+
+    /// <summary>
+    /// A dictionary containing the key sizes and names of the validation algorithms for machine keys.
+    /// </summary>
+    private static readonly Dictionary<string, (int KeyLength, string Name)> ValidationAlgorithms = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["3DES"] = (24, "3DES"),
+        ["AES"] = (32, "AES"),
+        ["MD5"] = (MD5.HashSizeInBytes, "MD5"),
+        ["HMACSHA256"] = (SHA256.HashSizeInBytes, "HMACSHA256"),
+        ["HMACSHA384"] = (SHA384.HashSizeInBytes, "HMACSHA384"),
+        ["HMACSHA512"] = (SHA512.HashSizeInBytes, "HMACSHA512"),
+        ["SHA1"] = (MaxMachineKeyLength, "SHA1"),
     };
 
     /// <summary>
@@ -66,6 +94,7 @@ public static class ApiModule
 
         group.MapPost("/tools/hash", GenerateHash)
              .WithName("Hash")
+             .WithMetadata(new RequestSizeLimitMetadata(MaxHashRequestLength))
              .WithSummary("Hashes a string.")
              .WithDescription("Generates a hash of some plaintext for a specified hash algorithm and returns it in the required format.")
              .Produces<HttpValidationProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json")
@@ -172,51 +201,88 @@ public static class ApiModule
 
         bool formatAsBase64;
 
-        switch (request.Format.ToUpperOrdinal())
+        if (IsName(request.Format, "BASE64"))
         {
-            case "BASE64":
-                formatAsBase64 = true;
-                break;
-
-            case "HEXADECIMAL":
-                formatAsBase64 = false;
-                break;
-
-            default:
-                return Results.Extensions.InvalidRequest($"The specified hash format '{request.Format}' is invalid.");
+            formatAsBase64 = true;
+        }
+        else if (IsName(request.Format, "HEXADECIMAL"))
+        {
+            formatAsBase64 = false;
+        }
+        else
+        {
+            return Results.Extensions.InvalidRequest($"The specified hash format '{request.Format}' is invalid.");
         }
 
-        const int MaxPlaintextLength = 4096;
+        string plaintext = request.Plaintext ?? string.Empty;
 
-        if (request.Plaintext?.Length > MaxPlaintextLength)
+        if (plaintext.Length > MaxPlaintextLength)
         {
             return Results.Extensions.InvalidRequest($"The plaintext to hash cannot be more than {MaxPlaintextLength} characters in length.");
         }
 
-        byte[] buffer = Encoding.UTF8.GetBytes(request.Plaintext ?? string.Empty);
-        HashAlgorithmName? hashAlgorithm = request.Algorithm.ToUpperOrdinal() switch
-        {
-            "MD5" => HashAlgorithmName.MD5,
-            "SHA1" => HashAlgorithmName.SHA1,
-            "SHA256" => HashAlgorithmName.SHA256,
-            "SHA384" => HashAlgorithmName.SHA384,
-            "SHA512" => HashAlgorithmName.SHA512,
-            _ => null,
-        };
+        HashAlgorithmName algorithm;
 
-        if (hashAlgorithm is not { } algorithm)
+        if (IsName(request.Algorithm, "MD5"))
+        {
+            algorithm = HashAlgorithmName.MD5;
+        }
+        else if (IsName(request.Algorithm, "SHA1"))
+        {
+            algorithm = HashAlgorithmName.SHA1;
+        }
+        else if (IsName(request.Algorithm, "SHA256"))
+        {
+            algorithm = HashAlgorithmName.SHA256;
+        }
+        else if (IsName(request.Algorithm, "SHA384"))
+        {
+            algorithm = HashAlgorithmName.SHA384;
+        }
+        else if (IsName(request.Algorithm, "SHA512"))
+        {
+            algorithm = HashAlgorithmName.SHA512;
+        }
+        else
         {
             return Results.Extensions.InvalidRequest($"The specified hash algorithm '{request.Algorithm}' is not supported.");
         }
 
-        byte[] hash = CryptographicOperations.HashData(algorithm, buffer);
+        const int MaxStackLength = 512;
 
-        var result = new HashResponse()
+        int maxByteCount = Encoding.UTF8.GetMaxByteCount(plaintext.Length);
+
+        byte[]? rented = null;
+        Span<byte> buffer = maxByteCount <= MaxStackLength
+            ? stackalloc byte[MaxStackLength]
+            : (rented = ArrayPool<byte>.Shared.Rent(maxByteCount));
+
+        try
         {
-            Hash = formatAsBase64 ? Convert.ToBase64String(hash) : BytesToHexString(hash, toLower: true),
-        };
+            int length = Encoding.UTF8.GetBytes(plaintext, buffer);
 
-        return TypedResults.Ok(result);
+            Span<byte> hash = stackalloc byte[SHA512.HashSizeInBytes];
+            int written = CryptographicOperations.HashData(algorithm, buffer[..length], hash);
+
+            hash = hash[..written];
+
+            var result = new HashResponse()
+            {
+                Hash = formatAsBase64 ? Convert.ToBase64String(hash) : BytesToHexString(hash, toLower: true),
+            };
+
+            return TypedResults.Ok(result);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+            }
+        }
+
+        static bool IsName(string value, string name)
+            => string.Equals(value, name, StringComparison.OrdinalIgnoreCase);
     }
 
     private static Results<Ok<MachineKeyResponse>, ValidationProblem> GenerateMachineKey(
@@ -224,19 +290,24 @@ public static class ApiModule
         [Description("The name of the validation algorithm.")][OpenApiExample("SHA1")] string? validationAlgorithm)
     {
         if (string.IsNullOrEmpty(decryptionAlgorithm) ||
-            !HashSizes.TryGetValue(decryptionAlgorithm + "-D", out int decryptionKeyLength))
+            !DecryptionAlgorithms.TryGetValue(decryptionAlgorithm, out var decryption))
         {
             return Results.Extensions.InvalidRequest($"The specified decryption algorithm '{decryptionAlgorithm}' is invalid.");
         }
 
         if (string.IsNullOrEmpty(validationAlgorithm) ||
-            !HashSizes.TryGetValue(validationAlgorithm + "-V", out int validationKeyLength))
+            !ValidationAlgorithms.TryGetValue(validationAlgorithm, out var validation))
         {
             return Results.Extensions.InvalidRequest($"The specified validation algorithm '{validationAlgorithm}' is invalid.");
         }
 
-        byte[] decryptionKey = RandomNumberGenerator.GetBytes(decryptionKeyLength);
-        byte[] validationKey = RandomNumberGenerator.GetBytes(validationKeyLength);
+        Span<byte> keys = stackalloc byte[MaxMachineKeyLength * 2];
+
+        var decryptionKey = keys[..decryption.KeyLength];
+        var validationKey = keys.Slice(MaxMachineKeyLength, validation.KeyLength);
+
+        RandomNumberGenerator.Fill(decryptionKey);
+        RandomNumberGenerator.Fill(validationKey);
 
         var result = new MachineKeyResponse()
         {
@@ -244,14 +315,14 @@ public static class ApiModule
             ValidationKey = BytesToHexString(validationKey),
         };
 
-        result.MachineKeyXml = string.Format(
-            CultureInfo.InvariantCulture,
-            @"<machineKey validationKey=""{0}"" decryptionKey=""{1}"" validation=""{2}"" decryption=""{3}"" />",
-            result.ValidationKey,
-            result.DecryptionKey,
-            validationAlgorithm.Split('-', StringSplitOptions.RemoveEmptyEntries)[0].ToUpperOrdinal(),
-            decryptionAlgorithm.Split('-', StringSplitOptions.RemoveEmptyEntries)[0].ToUpperOrdinal());
+        result.MachineKeyXml =
+            $@"<machineKey validationKey=""{result.ValidationKey}"" decryptionKey=""{result.DecryptionKey}"" validation=""{validation.Name}"" decryption=""{decryption.Name}"" />";
 
         return TypedResults.Ok(result);
+    }
+
+    private sealed class RequestSizeLimitMetadata(long maxRequestBodySize) : IRequestSizeLimitMetadata
+    {
+        public long? MaxRequestBodySize { get; } = maxRequestBodySize;
     }
 }

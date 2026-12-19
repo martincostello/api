@@ -14,6 +14,15 @@ namespace MartinCostello.Api.Middleware;
 public sealed class CustomHttpHeadersMiddleware
 {
     /// <summary>
+    /// The name of the current machine. This field is read-only.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Environment.MachineName"/> queries the operating system and
+    /// allocates a new string each time it is used, so the value is cached.
+    /// </remarks>
+    private static readonly string MachineName = Environment.MachineName;
+
+    /// <summary>
     /// The delegate for the next part of the pipeline. This field is read-only.
     /// </summary>
     private readonly RequestDelegate _next;
@@ -24,9 +33,9 @@ public sealed class CustomHttpHeadersMiddleware
     private readonly string _contentSecurityPolicy;
 
     /// <summary>
-    /// The name of the current hosting environment. This field is read-only.
+    /// The name of the current hosting environment, if not production. This field is read-only.
     /// </summary>
-    private readonly string _environmentName;
+    private readonly string? _environmentName;
 
     /// <summary>
     /// Whether the current hosting environment is production. This field is read-only.
@@ -46,7 +55,7 @@ public sealed class CustomHttpHeadersMiddleware
     {
         _next = next;
         _isProduction = environment.IsProduction();
-        _environmentName = (_isProduction ? null : environment.EnvironmentName) ?? string.Empty;
+        _environmentName = _isProduction ? null : environment.EnvironmentName;
         _contentSecurityPolicy = BuildContentSecurityPolicy(_isProduction, options.Value);
     }
 
@@ -59,7 +68,7 @@ public sealed class CustomHttpHeadersMiddleware
     /// </returns>
     public async Task InvokeAsync(HttpContext context)
     {
-        var stopwatch = Stopwatch.StartNew();
+        long started = Stopwatch.GetTimestamp();
 
         context.Response.OnStarting(() =>
             {
@@ -81,18 +90,16 @@ public sealed class CustomHttpHeadersMiddleware
                 context.Response.Headers["X-Debug"] = "true";
 #endif
 
-                if (_environmentName != null)
+                if (!string.IsNullOrEmpty(_environmentName))
                 {
                     context.Response.Headers["X-Environment"] = _environmentName;
                 }
 
-                context.Response.Headers["X-Instance"] = Environment.MachineName;
+                context.Response.Headers["X-Instance"] = MachineName;
                 context.Response.Headers["X-Request-Id"] = context.TraceIdentifier;
                 context.Response.Headers["X-Revision"] = GitMetadata.Commit;
 
-                stopwatch.Stop();
-
-                string duration = stopwatch.Elapsed.TotalMilliseconds.ToString(
+                string duration = Stopwatch.GetElapsedTime(started).TotalMilliseconds.ToString(
                     "0.00ms",
                     CultureInfo.InvariantCulture);
 

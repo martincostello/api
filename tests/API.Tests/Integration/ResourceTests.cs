@@ -150,4 +150,52 @@ public class ResourceTests(TestServerFixture fixture, ITestOutputHelper outputHe
         // Assert
         response.StatusCode.ShouldBe(expected, $"Incorrect status code for {requestUri}");
     }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/docs")]
+    public async Task Html_Pages_Are_Cached_Regardless_Of_Query_String(string requestUri)
+    {
+        // Arrange
+        using var client = Fixture.CreateClient();
+
+        // Act
+        using var first = await client.GetAsync($"{requestUri}?value={Guid.NewGuid()}", CancellationToken);
+        using var second = await client.GetAsync($"{requestUri}?value={Guid.NewGuid()}", CancellationToken);
+
+        // Assert
+        first.StatusCode.ShouldBe(HttpStatusCode.OK);
+        second.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        second.Headers.Age.ShouldNotBeNull("The response was not served from the output cache.");
+
+        string expected = await first.Content.ReadAsStringAsync(CancellationToken);
+        string actual = await second.Content.ReadAsStringAsync(CancellationToken);
+
+        actual.ShouldBe(expected);
+
+        // The headers that are specific to the request should not be cached
+        second.Headers.GetValues("X-Request-Id").ShouldNotBe(first.Headers.GetValues("X-Request-Id"));
+    }
+
+    [Fact]
+    public async Task Version_Returns_Consistent_Json()
+    {
+        // Arrange
+        using var client = Fixture.CreateClient();
+
+        // Act
+        string first = await client.GetStringAsync("/version", CancellationToken);
+        string second = await client.GetStringAsync("/version", CancellationToken);
+
+        // Assert
+        second.ShouldBe(first);
+
+        using var document = System.Text.Json.JsonDocument.Parse(first);
+
+        document.RootElement.GetProperty("applicationVersion").GetString().ShouldNotBeNullOrWhiteSpace();
+        document.RootElement.GetProperty("dotnetVersions").GetProperty("runtime").GetString().ShouldNotBeNullOrWhiteSpace();
+        document.RootElement.GetProperty("operatingSystem").GetProperty("description").GetString().ShouldNotBeNullOrWhiteSpace();
+        document.RootElement.GetProperty("process").GetProperty("isNativeAoT").GetBoolean().ShouldBeFalse();
+    }
 }
