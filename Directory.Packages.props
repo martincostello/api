@@ -42,5 +42,6 @@
     <PackageVersion Include="Shouldly" Version="4.3.0" />
     <PackageVersion Include="Verify.XunitV3" Version="33.9.4" />
     <PackageVersion Include="xunit.v3.mtp-v2" Version="4.0.4" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 </Project>
